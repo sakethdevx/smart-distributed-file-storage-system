@@ -19,12 +19,13 @@ class DistributedClient:
     Main client class that connects to the central server for metadata
     and controls the upload/download process to/from peer nodes.
     """
-    def __init__(self, client_id, storage_dir, port, server_ip, server_port):
+    def __init__(self, client_id, storage_dir, port, server_ip, server_port, peer_ip="127.0.0.1"):
         self.client_id = client_id
         self.storage_dir = storage_dir
         self.port = port
         self.server_ip = server_ip
         self.server_port = server_port
+        self.peer_ip = peer_ip
         
         # Start background TCP Server strictly for peer-to-peer chunk serving
         self.chunk_server = ChunkHandlerServer(port, storage_dir)
@@ -59,7 +60,8 @@ class DistributedClient:
             self._send_ws(ws, {
                 "type": "REGISTER",
                 "client_id": self.client_id,
-                "port": self.port
+                "port": self.port,
+                "ip": self.peer_ip
             })
             resp = self._recv_ws(ws)
             ws.close()

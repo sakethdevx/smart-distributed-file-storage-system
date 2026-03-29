@@ -41,7 +41,8 @@ async def websocket_endpoint(websocket: WebSocket):
             msg_type = msg.get("type")
             
             if msg_type == "REGISTER":
-                client_manager.register_client(msg["client_id"], client_host, msg["port"])
+                client_ip = msg.get("ip") or client_host
+                client_manager.register_client(msg["client_id"], client_ip, msg["port"])
                 await websocket.send_json({"status": "success", "message": "Registered."})
                 
             elif msg_type == "HEARTBEAT":
