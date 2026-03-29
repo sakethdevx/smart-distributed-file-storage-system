@@ -34,15 +34,15 @@ Initiating storage clients. Use different terminal segments. Avoid overlapping s
 
 **Terminal 1:**
 ```bash
-python client/cli.py --port 5001 --storage_dir storage/client1 --server_ip 127.0.0.1 --server_port 10000
+python client/cli.py --storage storage/node1
 ```
 **Terminal 2:**
 ```bash
-python client/cli.py --port 5002 --storage_dir storage/client2 --server_ip 127.0.0.1 --server_port 10000
+python client/cli.py --storage storage/node2
 ```
 **Terminal 3:**
 ```bash
-python client/cli.py --port 5003 --storage_dir storage/client3 --server_ip 127.0.0.1 --server_port 10000
+python client/cli.py --storage storage/node3
 ```
 
 ### 4. Client Usage Commands
@@ -64,7 +64,7 @@ This repository naturally accommodates immediate deployment capabilities to the 
 2. **Build Command**: `pip install -r requirements.txt`
 3. **Start Command**: `python server/main.py`
 4. Use standard Render routing! You just need your generated URL domain:
-   - Run clients with `--server_ip your-app-name.onrender.com`. The WebSockets upgrade naturally traverses standard HTTP bindings!
+   - Just run `python client/cli.py`. The node automatically defaults to `smart-distributed-file-storage-system.onrender.com`, securely fetching its unique persistent ID and mapping an OS-allocated native Port behind the scenes!
 
 ## Advanced Systems Covered
 - **Fault-Tolerant Chunk Replication**: Redundancy implementation ensures missing Nodes aren't problematic.

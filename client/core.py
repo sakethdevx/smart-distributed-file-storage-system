@@ -19,17 +19,26 @@ class DistributedClient:
     Main client class that connects to the central server for metadata
     and controls the upload/download process to/from peer nodes.
     """
-    def __init__(self, client_id, storage_dir, port, server_ip, server_port, peer_ip="127.0.0.1"):
-        self.client_id = client_id
+    def __init__(self, storage_dir="storage/default", server_ip="smart-distributed-file-storage-system.onrender.com", server_port=10000, peer_ip="127.0.0.1"):
         self.storage_dir = storage_dir
-        self.port = port
         self.server_ip = server_ip
         self.server_port = server_port
         self.peer_ip = peer_ip
         
-        # Start background TCP Server strictly for peer-to-peer chunk serving
-        self.chunk_server = ChunkHandlerServer(port, storage_dir)
+        # Start background TCP Server on an automatically allocated free OS port
+        self.chunk_server = ChunkHandlerServer(0, storage_dir)
+        self.port = self.chunk_server.port
         self.chunk_server.start()
+        
+        # Attempt to load persistent client_id securely from disk
+        self.client_id = None
+        self.id_file = os.path.join(storage_dir, ".client_id")
+        if os.path.exists(self.id_file):
+            try:
+                with open(self.id_file, "r") as f:
+                    self.client_id = f.read().strip()
+            except Exception:
+                pass
 
     def _connect_to_server(self):
         """Helper to establish a short-lived WebSocket connection to central server."""
@@ -57,17 +66,28 @@ class DistributedClient:
     def register(self):
         try:
             ws = self._connect_to_server()
-            self._send_ws(ws, {
+            
+            payload = {
                 "type": "REGISTER",
-                "client_id": self.client_id,
                 "port": self.port,
                 "ip": self.peer_ip
-            })
+            }
+            if self.client_id:
+                payload["client_id"] = self.client_id
+                
+            self._send_ws(ws, payload)
             resp = self._recv_ws(ws)
             ws.close()
             
             if resp and resp.get("status") == "success":
-                print(f"[Client] Successfully registered as {self.client_id}")
+                assigned_id = resp.get("client_id")
+                if assigned_id and assigned_id != self.client_id:
+                    self.client_id = assigned_id
+                    os.makedirs(self.storage_dir, exist_ok=True)
+                    with open(self.id_file, "w") as f:
+                        f.write(self.client_id)
+                        
+                print(f"[Client] Registered as {self.client_id} (P2P Port: {self.port})")
                 threading.Thread(target=self._heartbeat_loop, daemon=True).start()
                 return True
             else:

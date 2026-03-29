@@ -8,9 +8,9 @@ from client.core import DistributedClient
 def run_tests():
     print("--- Starting System Test ---")
     
-    # 1. Initialize Clients (targeting the Live Render WS)
-    c1 = DistributedClient("Client1", "storage/test_c1", 5001, "smart-distributed-file-storage-system.onrender.com", 10000)
-    c2 = DistributedClient("Client2", "storage/test_c2", 5002, "smart-distributed-file-storage-system.onrender.com", 10000)
+    # 1. Initialize Clients (targeting the FastApi port 10000 for local WS)
+    c1 = DistributedClient("storage/test_c1", "127.0.0.1", 10000)
+    c2 = DistributedClient("storage/test_c2", "127.0.0.1", 10000)
     
     # 2. Register with Central Server
     assert c1.register() == True
@@ -18,17 +18,17 @@ def run_tests():
     time.sleep(1)
     
     # 3. Upload a file
-    c1.upload("test_upload.txt")
+    c1.upload("render_test.txt")
     time.sleep(2)
     
     # 4. Verify indexing
     c2.list_files()
     
     # 5. Download the file from Peer
-    c2.download("test_upload.txt", "storage/downloads")
+    c2.download("render_test.txt", "storage/downloads")
     time.sleep(1)
     
-    downloaded_path = "storage/downloads/test_upload.txt"
+    downloaded_path = "storage/downloads/render_test.txt"
     if os.path.exists(downloaded_path):
         with open(downloaded_path, "r") as f:
             content = f.read()

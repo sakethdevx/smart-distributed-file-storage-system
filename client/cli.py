@@ -8,24 +8,18 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from client.core import DistributedClient
 
 def main():
-    parser = argparse.ArgumentParser(description="Distributed File Storage Network Client")
-    parser.add_argument("--port", type=int, default=5000, help="Local TCP port used to serve chunks to other peers")
-    parser.add_argument("--storage_dir", type=str, default="data", help="Directory for storing fetched and shared file chunks")
-    parser.add_argument("--server_ip", type=str, default="127.0.0.1", help="Target Central Server IP Address")
-    parser.add_argument("--server_port", type=int, default=10000, help="Target Central Server TCP Port")
-    parser.add_argument("--client_id", type=str, default=str(uuid.uuid4())[:8], help="Override randomly generated Client ID with custom string")
+    parser = argparse.ArgumentParser(description="Distributed CLI Client")
+    parser.add_argument("--storage", type=str, default="storage/default", help="Directory for storing local chunks")
+    parser.add_argument("--ip", type=str, default="smart-distributed-file-storage-system.onrender.com", help="Central Meta Hub")
     
     args = parser.parse_args()
     
-    print(f"Initializing distributed web client '{args.client_id}'...")
+    print(f"Initializing distributed P2P edge node...")
     
-    # Instantiate the client 
+    # Instantiate the client (port and client_id are entirely automatically generated now!)
     client = DistributedClient(
-        client_id=args.client_id,
-        storage_dir=args.storage_dir,
-        port=args.port,
-        server_ip=args.server_ip,
-        server_port=args.server_port
+        storage_dir=args.storage,
+        server_ip=args.ip
     )
     
     print("\nSystem started. Type 'help' for available commands.")
