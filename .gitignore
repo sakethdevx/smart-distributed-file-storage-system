@@ -1,0 +1,22 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environments
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Testing/Local files
+storage/
+test_upload.txt
+
+# Editor / OS files
+.vscode/
+.idea/
+.DS_Store

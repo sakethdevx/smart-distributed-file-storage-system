@@ -1,0 +1,260 @@
+import socket
+import threading
+import time
+import os
+import math
+import shutil
+
+import sys
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from shared.protocol import send_message, receive_message
+from client.chunk_handler import ChunkHandlerServer, send_chunk_to_peer, get_chunk_from_peer
+
+CHUNK_SIZE = 1024 * 1024  # 1MB chunk size
+
+class DistributedClient:
+    """
+    Main client class that connects to the central server for metadata
+    and controls the upload/download process to/from peer nodes.
+    """
+    def __init__(self, client_id, storage_dir, port, server_ip, server_port):
+        self.client_id = client_id
+        self.storage_dir = storage_dir
+        self.port = port
+        self.server_ip = server_ip
+        self.server_port = server_port
+        
+        # Start background Server for peer-to-peer chunk serving
+        self.chunk_server = ChunkHandlerServer(port, storage_dir)
+        self.chunk_server.start()
+
+    def _connect_to_server(self):
+        """Helper to establish a short-lived connection to central server."""
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(10)
+        sock.connect((self.server_ip, self.server_port))
+        return sock
+
+    def register(self):
+        try:
+            sock = self._connect_to_server()
+            send_message(sock, {
+                "type": "REGISTER",
+                "client_id": self.client_id,
+                "port": self.port
+            })
+            resp = receive_message(sock)
+            sock.close()
+            
+            if resp and resp.get("status") == "success":
+                print(f"[Client] Successfully registered as {self.client_id}")
+                threading.Thread(target=self._heartbeat_loop, daemon=True).start()
+                return True
+            else:
+                print(f"[Client] Failed to register: {resp.get('message', 'Unknown Error')}")
+                return False
+        except Exception as e:
+            print(f"[Client] Registration server connection error: {e}")
+            return False
+
+    def _heartbeat_loop(self):
+        """Sends periodic heartbeats so server doesn't mark us dead."""
+        while True:
+            time.sleep(5)
+            try:
+                sock = self._connect_to_server()
+                send_message(sock, {
+                    "type": "HEARTBEAT",
+                    "client_id": self.client_id
+                })
+                # No response awaited to keep interaction fully lightweight
+                sock.close()
+            except Exception:
+                # Intentionally ignoring failed heartbeats to avoid spam,
+                # client network might be glitching.
+                pass 
+
+    def upload(self, file_path):
+        """
+        Splits a file into 1MB chunks and uploads them directly to available peer clients.
+        """
+        if not os.path.exists(file_path):
+            print(f"Error: File '{file_path}' not found.")
+            return
+            
+        file_size = os.path.getsize(file_path)
+        num_chunks = math.ceil(file_size / CHUNK_SIZE) if file_size > 0 else 1
+        file_name = os.path.basename(file_path)
+        
+        print(f"Uploading '{file_name}': {file_size} bytes, {num_chunks} chunks.")
+        
+        try:
+            # 1. Ask Server for Chunk Target Allocations
+            sock = self._connect_to_server()
+            send_message(sock, {
+                "type": "UPLOAD_REQUEST",
+                "file_name": file_name,
+                "num_chunks": num_chunks
+            })
+            resp = receive_message(sock)
+            sock.close()
+            
+            if not resp or resp.get("status") != "success":
+                print("Upload request denied:", resp.get("message", resp))
+                return
+                
+            assignments = resp["assignments"]
+            chunk_ids = resp["chunk_ids"]
+            
+            # 2. Read file chunk by chunk, dispatch upload threads to targets
+            with open(file_path, "rb") as f:
+                for idx, chunk_id in enumerate(chunk_ids):
+                    chunk_data = f.read(CHUNK_SIZE)
+                    # Use fallback empty bytes if file size was exactly 0
+                    if not chunk_data:
+                        chunk_data = b""
+
+                    locations = assignments.get(chunk_id, [])
+                    if not locations:
+                        print(f"Warning: Replicating to 0 nodes. No locations provided for chunk {chunk_id}.")
+                        continue
+                        
+                    print(f"Uploading chunk {idx + 1}/{num_chunks} to {len(locations)} peers...")
+                    
+                    # Upload concurrently to all replicas
+                    threads = []
+                    for loc in locations:
+                        t = threading.Thread(
+                            target=send_chunk_to_peer, 
+                            args=(loc['ip'], loc['port'], chunk_id, chunk_data)
+                        )
+                        t.start()
+                        threads.append(t)
+                        
+                    for t in threads:
+                        t.join()
+                        
+            print("Upload complete!")
+        except Exception as e:
+            print(f"Upload Error: {e}")
+
+    def download(self, file_name, output_dir="."):
+        """
+        Retrieves chunk target IP/Ports from Server, parallel downloads them to disk,
+        then reconstructs the file. Supports skipping natively downloaded chunks (Resume).
+        """
+        os.makedirs(output_dir, exist_ok=True)
+        try:
+            # 1. Ask Server where chunks are located
+            sock = self._connect_to_server()
+            send_message(sock, {
+                "type": "DOWNLOAD_REQUEST",
+                "file_name": file_name
+            })
+            resp = receive_message(sock)
+            sock.close()
+            
+            if not resp or resp.get("status") != "success":
+                print("Download request failed:", resp.get("message", resp))
+                return
+                
+            chunk_ids = resp["chunk_ids"]
+            locations = resp["locations"]
+            
+            output_file = os.path.join(output_dir, file_name)
+            temp_dir = os.path.join(output_dir, f".{file_name}_parts")
+            os.makedirs(temp_dir, exist_ok=True)
+            
+            lock = threading.Lock()
+            downloaded_chunks = []
+            
+            # 2. Define concurrent downloader worker
+            def download_worker(c_id, locs):
+                chunk_path = os.path.join(temp_dir, c_id)
+                # Resume Support: skip downloading if part exists
+                if os.path.exists(chunk_path) and os.path.getsize(chunk_path) > 0:
+                    with lock:
+                        downloaded_chunks.append(c_id)
+                    return
+                
+                # Iterate through all available replicas for fault tolerance
+                for loc in locs:
+                    data = get_chunk_from_peer(loc['ip'], loc['port'], c_id)
+                    if data is not None:
+                        with open(chunk_path, "wb") as f:
+                            f.write(data)
+                        with lock:
+                            downloaded_chunks.append(c_id)
+                        return
+                        
+                print(f"Failed to fetch chunk {c_id} from any peer.")
+
+            print(f"Downloading {len(chunk_ids)} chunks...")
+            
+            threads = []
+            for chunk_id in chunk_ids:
+                locs = locations.get(chunk_id, [])
+                t = threading.Thread(target=download_worker, args=(chunk_id, locs))
+                t.start()
+                threads.append(t)
+                
+            for t in threads:
+                t.join()
+                
+            if len(downloaded_chunks) != len(chunk_ids):
+                print(f"Error: Download incomplete ({len(downloaded_chunks)}/{len(chunk_ids)} chunks). Run again to resume.")
+                return
+                
+            print(f"All chunks downloaded. Reconstructing '{file_name}'...")
+            
+            # 3. Assemble chunks into final file
+            with open(output_file, "wb") as f_out:
+                for chunk_id in chunk_ids:
+                    chunk_path = os.path.join(temp_dir, chunk_id)
+                    with open(chunk_path, "rb") as f_in:
+                        f_out.write(f_in.read())
+                        
+            print(f"Successfully downloaded to {output_file}")
+            
+            # Clean up temporary part files
+            shutil.rmtree(temp_dir)
+            
+        except Exception as e:
+            print(f"Download Error: {e}")
+
+    def list_files(self):
+        """Fetch all file names available on the distributed system."""
+        try:
+            sock = self._connect_to_server()
+            send_message(sock, {
+                "type": "LIST_FILES"
+            })
+            resp = receive_message(sock)
+            sock.close()
+            
+            if resp and resp.get("status") == "success":
+                files = resp["files"]
+                if not files:
+                    print("No files available on the network.")
+                else:
+                    print(f"Network Files ({len(files)}):")
+                    for f in files:
+                        print(f" - {f}")
+            else:
+                print("Error listing files:", resp)
+        except Exception as e:
+            print(f"Error connecting to server for file list: {e}")
+
+    def status(self):
+        """Displays simple statistics for the client node."""
+        import glob
+        print(f"--- Client {self.client_id} Status ---")
+        print(f"Storage Dir  : {self.storage_dir}")
+        print(f"Peer Port    : {self.port}")
+        
+        chunks = glob.glob(os.path.join(self.storage_dir, "*"))
+        print(f"Chunks Stored: {len(chunks)}")
+        
+        disk_usage = sum(os.path.getsize(f) for f in chunks if os.path.isfile(f))
+        print(f"Space Used   : {disk_usage / (1024*1024):.2f} MB")
