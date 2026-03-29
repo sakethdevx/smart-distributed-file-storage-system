@@ -12,7 +12,7 @@ def main():
     parser.add_argument("--port", type=int, default=5000, help="Local TCP port used to serve chunks to other peers")
     parser.add_argument("--storage_dir", type=str, default="data", help="Directory for storing fetched and shared file chunks")
     parser.add_argument("--server_ip", type=str, default="127.0.0.1", help="Target Central Server IP Address")
-    parser.add_argument("--server_port", type=int, default=9000, help="Target Central Server TCP Port")
+    parser.add_argument("--server_port", type=int, default=10000, help="Target Central Server TCP Port")
     parser.add_argument("--client_id", type=str, default=str(uuid.uuid4())[:8], help="Override randomly generated Client ID with custom string")
     
     args = parser.parse_args()
@@ -33,26 +33,28 @@ def main():
     # Simple CLI loop
     while True:
         try:
-            cmd_line = input("\n[DFS] > ").strip().split()
-            if not cmd_line:
+            raw_input = input("\n[DFS] > ").strip()
+            if not raw_input:
                 continue
                 
-            cmd = cmd_line[0].lower()
+            parts = raw_input.split(maxsplit=1)
+            cmd = parts[0].lower()
+            arg = parts[1].strip("'\"") if len(parts) > 1 else ""
             
             if cmd == "register":
                 client.register()
                 
             elif cmd == "upload":
-                if len(cmd_line) < 2:
+                if not arg:
                     print("Missing argument: Usage -> upload <file_path>")
                 else:
-                    client.upload(cmd_line[1])
+                    client.upload(arg)
                     
             elif cmd == "download":
-                if len(cmd_line) < 2:
+                if not arg:
                     print("Missing argument: Usage -> download <file_name>")
                 else:
-                    client.download(cmd_line[1])
+                    client.download(arg)
                     
             elif cmd == "list_files":
                 client.list_files()

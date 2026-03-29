@@ -7,8 +7,8 @@ A robust, decentralized Python-based file storage system utilizing a **central m
 ## 🏗️ System Architecture
 
 - **The Server**: Function as the "brain". Actively tracking client liveliness (via periodic heartbeats) while securely associating file chunks to available online Peer-To-Peer nodes. 
-    * To ensure robust compatibility, the server manages a fully bespoke raw TCP protocol handler on one port, whilst spinning up an HTTP server explicitly to handle Cloud infrastructure (Render) active Health Checks.
-- **The Clients**: Terminal interface users registering to the main Central Server. Responsible for breaking big files into fragments and using active connection sockets to exchange chunk data with other clients. Built-in chunk caching provides natural resume-download persistence!
+    * To ensure robust compatibility across Web Hosting platforms like Render, the metadata server communicates with clients globally utilizing pure **WebSockets** seamlessly routed over HTTP endpoints.
+- **The Clients**: Terminal interface users registering to the main Central Server via WebSockets. Responsible for breaking big files into fragments and using active TCP connection sockets to exchange chunk data dynamically peer-to-peer!
 
 ---
 
@@ -27,22 +27,22 @@ Initialize the metadata hub first.
 ```bash
 python server/main.py
 ```
-> **Default Configuration**: The TCP Server binds on `9000` while the HTTP health monitor routes on `10000` (`PORT` environment variable).
+> **Default Configuration**: The WS/HTTP Server binds and routes universally on `10000` via the `PORT` environment variable.
 
 ### 3. Deploying Network Clients 
 Initiating storage clients. Use different terminal segments. Avoid overlapping storage directories to mimic varied environments.
 
 **Terminal 1:**
 ```bash
-python client/cli.py --port 5001 --storage_dir storage/client1 --server_ip 127.0.0.1 --server_port 9000
+python client/cli.py --port 5001 --storage_dir storage/client1 --server_ip 127.0.0.1 --server_port 10000
 ```
 **Terminal 2:**
 ```bash
-python client/cli.py --port 5002 --storage_dir storage/client2 --server_ip 127.0.0.1 --server_port 9000
+python client/cli.py --port 5002 --storage_dir storage/client2 --server_ip 127.0.0.1 --server_port 10000
 ```
 **Terminal 3:**
 ```bash
-python client/cli.py --port 5003 --storage_dir storage/client3 --server_ip 127.0.0.1 --server_port 9000
+python client/cli.py --port 5003 --storage_dir storage/client3 --server_ip 127.0.0.1 --server_port 10000
 ```
 
 ### 4. Client Usage Commands
@@ -63,9 +63,8 @@ This repository naturally accommodates immediate deployment capabilities to the 
 1. Connect this repository to a new `Web Service` module.
 2. **Build Command**: `pip install -r requirements.txt`
 3. **Start Command**: `python server/main.py`
-4. Use the Environment Variables settings to apply Custom TCP networking:
-   - `PORT`: Auto-filled correctly. This fulfills the Health server requirements guaranteeing Render does not kill the instance.
-   - `TCP_PORT`: You must define the exact integer matching your exposed Custom Network port mappings to facilitate normal client behaviors.
+4. Use standard Render routing! You just need your generated URL domain:
+   - Run clients with `--server_ip your-app-name.onrender.com`. The WebSockets upgrade naturally traverses standard HTTP bindings!
 
 ## Advanced Systems Covered
 - **Fault-Tolerant Chunk Replication**: Redundancy implementation ensures missing Nodes aren't problematic.

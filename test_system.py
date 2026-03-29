@@ -8,9 +8,9 @@ from client.core import DistributedClient
 def run_tests():
     print("--- Starting System Test ---")
     
-    # 1. Initialize Clients
-    c1 = DistributedClient("Client1", "storage/test_c1", 5001, "127.0.0.1", 9000)
-    c2 = DistributedClient("Client2", "storage/test_c2", 5002, "127.0.0.1", 9000)
+    # 1. Initialize Clients (targeting the FastApi port 10000 for local WS)
+    c1 = DistributedClient("Client1", "storage/test_c1", 5001, "127.0.0.1", 10000)
+    c2 = DistributedClient("Client2", "storage/test_c2", 5002, "127.0.0.1", 10000)
     
     # 2. Register with Central Server
     assert c1.register() == True

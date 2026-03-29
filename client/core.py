@@ -4,11 +4,12 @@ import time
 import os
 import math
 import shutil
+import json
+import websocket
 
 import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from shared.protocol import send_message, receive_message
 from client.chunk_handler import ChunkHandlerServer, send_chunk_to_peer, get_chunk_from_peer
 
 CHUNK_SIZE = 1024 * 1024  # 1MB chunk size
@@ -25,27 +26,43 @@ class DistributedClient:
         self.server_ip = server_ip
         self.server_port = server_port
         
-        # Start background Server for peer-to-peer chunk serving
+        # Start background TCP Server strictly for peer-to-peer chunk serving
         self.chunk_server = ChunkHandlerServer(port, storage_dir)
         self.chunk_server.start()
 
     def _connect_to_server(self):
-        """Helper to establish a short-lived connection to central server."""
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(10)
-        sock.connect((self.server_ip, self.server_port))
-        return sock
+        """Helper to establish a short-lived WebSocket connection to central server."""
+        # Detect if we should use secure WSS for Render or local WS
+        scheme = "wss" if "onrender.com" in self.server_ip else "ws"
+        # If testing locally, map to internal router port
+        target_port = 10000 if self.server_ip == "127.0.0.1" and self.server_port == 9000 else self.server_port
+        
+        # If pointing to Render's root URL directly, ignore explicit HTTP ports if passed 9000 since Render proxies to 10000 implicitly
+        if scheme == "wss":
+            url = f"{scheme}://{self.server_ip}/ws"
+        else:
+            url = f"{scheme}://{self.server_ip}:{target_port}/ws"
+            
+        ws = websocket.create_connection(url, timeout=10)
+        return ws
+
+    def _send_ws(self, ws, payload):
+        ws.send(json.dumps(payload))
+
+    def _recv_ws(self, ws):
+        resp = ws.recv()
+        return json.loads(resp) if resp else None
 
     def register(self):
         try:
-            sock = self._connect_to_server()
-            send_message(sock, {
+            ws = self._connect_to_server()
+            self._send_ws(ws, {
                 "type": "REGISTER",
                 "client_id": self.client_id,
                 "port": self.port
             })
-            resp = receive_message(sock)
-            sock.close()
+            resp = self._recv_ws(ws)
+            ws.close()
             
             if resp and resp.get("status") == "success":
                 print(f"[Client] Successfully registered as {self.client_id}")
@@ -63,22 +80,17 @@ class DistributedClient:
         while True:
             time.sleep(5)
             try:
-                sock = self._connect_to_server()
-                send_message(sock, {
+                ws = self._connect_to_server()
+                self._send_ws(ws, {
                     "type": "HEARTBEAT",
                     "client_id": self.client_id
                 })
-                # No response awaited to keep interaction fully lightweight
-                sock.close()
+                ws.close()
             except Exception:
-                # Intentionally ignoring failed heartbeats to avoid spam,
-                # client network might be glitching.
                 pass 
 
     def upload(self, file_path):
-        """
-        Splits a file into 1MB chunks and uploads them directly to available peer clients.
-        """
+        """Splits a file into 1MB chunks and uploads them directly to available peer clients."""
         if not os.path.exists(file_path):
             print(f"Error: File '{file_path}' not found.")
             return
@@ -90,15 +102,15 @@ class DistributedClient:
         print(f"Uploading '{file_name}': {file_size} bytes, {num_chunks} chunks.")
         
         try:
-            # 1. Ask Server for Chunk Target Allocations
-            sock = self._connect_to_server()
-            send_message(sock, {
+            # 1. Ask Server for Chunk Target Allocations via WebSockets
+            ws = self._connect_to_server()
+            self._send_ws(ws, {
                 "type": "UPLOAD_REQUEST",
                 "file_name": file_name,
                 "num_chunks": num_chunks
             })
-            resp = receive_message(sock)
-            sock.close()
+            resp = self._recv_ws(ws)
+            ws.close()
             
             if not resp or resp.get("status") != "success":
                 print("Upload request denied:", resp.get("message", resp))
@@ -107,11 +119,10 @@ class DistributedClient:
             assignments = resp["assignments"]
             chunk_ids = resp["chunk_ids"]
             
-            # 2. Read file chunk by chunk, dispatch upload threads to targets
+            # 2. Read file chunk by chunk, dispatch upload TCP threads to P2P targets
             with open(file_path, "rb") as f:
                 for idx, chunk_id in enumerate(chunk_ids):
                     chunk_data = f.read(CHUNK_SIZE)
-                    # Use fallback empty bytes if file size was exactly 0
                     if not chunk_data:
                         chunk_data = b""
 
@@ -122,7 +133,7 @@ class DistributedClient:
                         
                     print(f"Uploading chunk {idx + 1}/{num_chunks} to {len(locations)} peers...")
                     
-                    # Upload concurrently to all replicas
+                    # Upload concurrently to all replicas using raw TCP chunk_handler logic
                     threads = []
                     for loc in locations:
                         t = threading.Thread(
@@ -137,23 +148,20 @@ class DistributedClient:
                         
             print("Upload complete!")
         except Exception as e:
-            print(f"Upload Error: {e}")
+            print(f"Upload Server Communication Error: {e}")
 
     def download(self, file_name, output_dir="."):
-        """
-        Retrieves chunk target IP/Ports from Server, parallel downloads them to disk,
-        then reconstructs the file. Supports skipping natively downloaded chunks (Resume).
-        """
+        """Retrieves chunk target IP/Ports from Server, parallel downloads them to disk P2P"""
         os.makedirs(output_dir, exist_ok=True)
         try:
             # 1. Ask Server where chunks are located
-            sock = self._connect_to_server()
-            send_message(sock, {
+            ws = self._connect_to_server()
+            self._send_ws(ws, {
                 "type": "DOWNLOAD_REQUEST",
                 "file_name": file_name
             })
-            resp = receive_message(sock)
-            sock.close()
+            resp = self._recv_ws(ws)
+            ws.close()
             
             if not resp or resp.get("status") != "success":
                 print("Download request failed:", resp.get("message", resp))
@@ -169,16 +177,14 @@ class DistributedClient:
             lock = threading.Lock()
             downloaded_chunks = []
             
-            # 2. Define concurrent downloader worker
             def download_worker(c_id, locs):
                 chunk_path = os.path.join(temp_dir, c_id)
-                # Resume Support: skip downloading if part exists
                 if os.path.exists(chunk_path) and os.path.getsize(chunk_path) > 0:
                     with lock:
                         downloaded_chunks.append(c_id)
                     return
                 
-                # Iterate through all available replicas for fault tolerance
+                # Fetch TCP chunk from Peer directly
                 for loc in locs:
                     data = get_chunk_from_peer(loc['ip'], loc['port'], c_id)
                     if data is not None:
@@ -208,7 +214,6 @@ class DistributedClient:
                 
             print(f"All chunks downloaded. Reconstructing '{file_name}'...")
             
-            # 3. Assemble chunks into final file
             with open(output_file, "wb") as f_out:
                 for chunk_id in chunk_ids:
                     chunk_path = os.path.join(temp_dir, chunk_id)
@@ -216,22 +221,19 @@ class DistributedClient:
                         f_out.write(f_in.read())
                         
             print(f"Successfully downloaded to {output_file}")
-            
-            # Clean up temporary part files
             shutil.rmtree(temp_dir)
             
         except Exception as e:
             print(f"Download Error: {e}")
 
     def list_files(self):
-        """Fetch all file names available on the distributed system."""
         try:
-            sock = self._connect_to_server()
-            send_message(sock, {
+            ws = self._connect_to_server()
+            self._send_ws(ws, {
                 "type": "LIST_FILES"
             })
-            resp = receive_message(sock)
-            sock.close()
+            resp = self._recv_ws(ws)
+            ws.close()
             
             if resp and resp.get("status") == "success":
                 files = resp["files"]
@@ -244,10 +246,9 @@ class DistributedClient:
             else:
                 print("Error listing files:", resp)
         except Exception as e:
-            print(f"Error connecting to server for file list: {e}")
+            print(f"Error connecting to WS server for file list: {e}")
 
     def status(self):
-        """Displays simple statistics for the client node."""
         import glob
         print(f"--- Client {self.client_id} Status ---")
         print(f"Storage Dir  : {self.storage_dir}")
