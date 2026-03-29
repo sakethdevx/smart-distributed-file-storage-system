@@ -3,20 +3,11 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-# Environments
+# Local environments and configurations
 .env
-.venv
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
+.client_id
+metadata.db
 
-# Testing/Local files
+# Storage chunk paths
 storage/
-test_upload.txt
-
-# Editor / OS files
-.vscode/
-.idea/
-.DS_Store
+data/

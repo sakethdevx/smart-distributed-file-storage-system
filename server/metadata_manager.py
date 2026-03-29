@@ -2,79 +2,118 @@ import threading
 import uuid
 import random
 
+from server.db import SessionLocal, FileRecord, ChunkRecord, ChunkLocation
+
 class MetadataManager:
     """
-    Manages the metadata for the distributed file system, handling where 
-    files are stored and which chunks belong to which clients.
+    Manages the metadata for the distributed file system permanently.
+    All indexing and chunk assigning logic leverages SQLAlchemy to completely 
+    prevent memory loss during spontaneous Render spinning-down cycles!
     """
     def __init__(self):
-        self.files = {}  # file_name -> list of block/chunk ids
-        self.chunks = {}  # chunk_id -> list of client_ids storing the chunk
         self.lock = threading.Lock()
-        
         # We aim to keep 2 replicas of every chunk
         self.REPLICATION_FACTOR = 2
 
     def prepare_upload(self, file_name, num_chunks, available_clients):
         """
-        Allocates chunk IDs and assigns them to available clients for uploading.
+        Allocates chunk IDs and assigns them to available clients for uploading, 
+        writing exactly to the PostgreSQL instances persistently.
         """
         with self.lock:
-            if file_name in self.files:
-                return False, "File already exists on the network."
-            
             if not available_clients:
                 return False, "No clients are currently available to store the file."
-
-            # Generate unique IDs for each chunk
-            chunk_ids = [str(uuid.uuid4()) for _ in range(num_chunks)]
-            self.files[file_name] = chunk_ids
-            
-            chunk_assignments = {}
-            for chunk_id in chunk_ids:
-                # Assign this chunk to REPLICATION_FACTOR clients maximum
-                num_replicas = min(self.REPLICATION_FACTOR, len(available_clients))
-                assigned_clients = random.sample(available_clients, num_replicas)
                 
-                self.chunks[chunk_id] = assigned_clients
-                chunk_assignments[chunk_id] = assigned_clients
+            db = SessionLocal()
+            try:
+                existing = db.query(FileRecord).filter(FileRecord.file_name == file_name).first()
+                if existing:
+                    return False, "File already exists natively on the network tracking database."
                 
-            return True, {
-                "chunk_ids": chunk_ids,
-                "assignments": chunk_assignments
-            }
+                # Persist Master string record
+                new_file = FileRecord(file_name=file_name)
+                db.add(new_file)
+                
+                chunk_ids = []
+                chunk_assignments = {}
+                
+                # Assign to distributed peers securely
+                for idx in range(num_chunks):
+                    chunk_id = str(uuid.uuid4())
+                    chunk_ids.append(chunk_id)
+                    
+                    # Establish the relational indexing layout permanently
+                    db.add(ChunkRecord(chunk_id=chunk_id, file_name=file_name, chunk_index=idx))
+                    
+                    num_replicas = min(self.REPLICATION_FACTOR, len(available_clients))
+                    assigned_clients = random.sample(available_clients, num_replicas)
+                    chunk_assignments[chunk_id] = assigned_clients
+                    
+                    # Bind physical chunk ID ownership to individual laptop nodes
+                    for cid in assigned_clients:
+                        db.add(ChunkLocation(chunk_id=chunk_id, client_id=cid))
+                        
+                db.commit()
+                return True, {
+                    "chunk_ids": chunk_ids,
+                    "assignments": chunk_assignments
+                }
+            except Exception as e:
+                db.rollback()
+                return False, f"Permanent Database execution error: {str(e)}"
+            finally:
+                db.close()
 
     def get_file_locations(self, file_name):
         """
-        Retrieves the locations indicating which clients hold which chunks of a file.
+        Retrieves locations indicating which clients hold which chunks via DB mapping queries.
         """
         with self.lock:
-            if file_name not in self.files:
-                return None
-            
-            chunk_ids = self.files[file_name]
-            locations = {}
-            for chunk_id in chunk_ids:
-                # Return the list of client_ids storing the requested chunk
-                locations[chunk_id] = self.chunks.get(chunk_id, [])
+            db = SessionLocal()
+            try:
+                file_record = db.query(FileRecord).filter(FileRecord.file_name == file_name).first()
+                if not file_record:
+                    return None
+                    
+                # Guarantee sequential reconstruction chunk reading logically ordered
+                chunks_data = db.query(ChunkRecord).filter(ChunkRecord.file_name == file_name).order_by(ChunkRecord.chunk_index).all()
+                chunk_ids = [c.chunk_id for c in chunks_data]
                 
-            return {
-                "chunk_ids": chunk_ids,
-                "locations": locations
-            }
+                locations = {}
+                for cid in chunk_ids:
+                    locs = db.query(ChunkLocation).filter(ChunkLocation.chunk_id == cid).all()
+                    locations[cid] = [l.client_id for l in locs]
+                    
+                return {
+                    "chunk_ids": chunk_ids,
+                    "locations": locations
+                }
+            finally:
+                db.close()
 
     def handle_dead_client(self, client_id):
         """
-        Removes a dead client from all metadata assignments.
+        Operates a swift SQL Delete query ensuring if clients drop completely offline, 
+        they no longer pollute routing traffic requests.
         """
         with self.lock:
-            for chunk_id, assigned_clients in self.chunks.items():
-                if client_id in assigned_clients:
-                    assigned_clients.remove(client_id)
+            db = SessionLocal()
+            try:
+                db.query(ChunkLocation).filter(ChunkLocation.client_id == client_id).delete()
+                db.commit()
+            except Exception:
+                db.rollback()
+            finally:
+                db.close()
 
     def list_files(self):
         """
-        Returns all known files in the distributed system.
+        Query selecting all master files distributed natively on network.
         """
         with self.lock:
-            return list(self.files.keys())
+            db = SessionLocal()
+            try:
+                files_query = db.query(FileRecord).all()
+                return [f.file_name for f in files_query]
+            finally:
+                db.close()
