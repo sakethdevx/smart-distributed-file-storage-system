@@ -55,7 +55,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 
             elif msg_type == "UPLOAD_REQUEST":
                 available_clients = client_manager.get_all_clients()
-                success, data = metadata_manager.prepare_upload(msg["file_name"], msg["num_chunks"], available_clients)
+                success, data = metadata_manager.prepare_upload(msg["file_name"], msg["num_chunks"], available_clients, msg.get("client_id"))
                 
                 if success:
                     assignments = {}
@@ -69,6 +69,22 @@ async def websocket_endpoint(websocket: WebSocket):
                     })
                 else:
                     await websocket.send_json({"status": "error", "message": data})
+                    
+            elif msg_type == "DELETE_REQUEST":
+                success, message, locations = metadata_manager.delete_file(msg["file_name"], msg.get("client_id"))
+                if success and locations:
+                    resolved_locations = {}
+                    for chunk_id, cids in locations["locations"].items():
+                        resolved_locations[chunk_id] = [client_manager.get_client_info(cid) for cid in cids if client_manager.get_client_info(cid) is not None]
+                    
+                    await websocket.send_json({
+                        "status": "success",
+                        "message": message,
+                        "chunk_ids": locations["chunk_ids"],
+                        "locations": resolved_locations
+                    })
+                else:
+                    await websocket.send_json({"status": "error", "message": message})
                     
             elif msg_type == "DOWNLOAD_REQUEST":
                 locations_info = metadata_manager.get_file_locations(msg["file_name"])

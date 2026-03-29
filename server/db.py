@@ -19,6 +19,7 @@ class FileRecord(Base):
     """Tracks the master record indicating which files exist anywhere on the P2P network."""
     __tablename__ = "files"
     file_name = Column(String, primary_key=True, index=True)
+    uploader_id = Column(String, nullable=True)
 
 class ChunkRecord(Base):
     """Tracks exactly how many fragment IDs belong to a specific FileRecord master."""

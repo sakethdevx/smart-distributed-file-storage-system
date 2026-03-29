@@ -50,6 +50,12 @@ def main():
                 else:
                     client.download(arg)
                     
+            elif cmd == "delete":
+                if not arg:
+                    print("Missing argument: Usage -> delete <file_name>")
+                else:
+                    client.delete(arg)
+                    
             elif cmd == "list_files":
                 client.list_files()
                 
@@ -61,6 +67,7 @@ def main():
                 print("  register           - Link this client node with the central metadata server (required before actions)")
                 print("  upload <file>      - Publish a local file to the distributed network")
                 print("  download <file>    - Fetch a distributed file and compile it securely in locally")
+                print("  delete <file>      - Permanently revoke and destroy a file you uploaded")
                 print("  list_files         - List all distributed files known to the central server")
                 print("  status             - Show operational node diagnostics")
                 print("  quit               - Disconnect gracefully")

@@ -15,7 +15,7 @@ class MetadataManager:
         # We aim to keep 2 replicas of every chunk
         self.REPLICATION_FACTOR = 2
 
-    def prepare_upload(self, file_name, num_chunks, available_clients):
+    def prepare_upload(self, file_name, num_chunks, available_clients, client_id=None):
         """
         Allocates chunk IDs and assigns them to available clients for uploading, 
         writing exactly to the PostgreSQL instances persistently.
@@ -30,8 +30,8 @@ class MetadataManager:
                 if existing:
                     return False, "File already exists natively on the network tracking database."
                 
-                # Persist Master string record
-                new_file = FileRecord(file_name=file_name)
+                # Persist Master string record binding exact identity
+                new_file = FileRecord(file_name=file_name, uploader_id=client_id)
                 db.add(new_file)
                 
                 chunk_ids = []
@@ -88,6 +88,51 @@ class MetadataManager:
                     "chunk_ids": chunk_ids,
                     "locations": locations
                 }
+            finally:
+                db.close()
+
+    def delete_file(self, file_name, requestor_id):
+        """
+        Validates the requestor natively owns the file, deletes all associated tracking mappings across the database, 
+        and explicitly hands off chunk deletion routines back to the original user for native physical wiping.
+        """
+        with self.lock:
+            db = SessionLocal()
+            try:
+                # Validate exact ownership securely via UUID match
+                file_record = db.query(FileRecord).filter(FileRecord.file_name == file_name).first()
+                if not file_record:
+                    return False, "File not found on network registry.", None
+                
+                # If an uploader exists natively, enforce strict string matching
+                if file_record.uploader_id and str(file_record.uploader_id) != str(requestor_id):
+                    return False, "Unauthorized: You did not originally upload this file. Only the creator can revoke it.", None
+                
+                chunks_data = db.query(ChunkRecord).filter(ChunkRecord.file_name == file_name).all()
+                chunk_ids = [c.chunk_id for c in chunks_data]
+                
+                locations_dict = {}
+                for cid in chunk_ids:
+                    locs = db.query(ChunkLocation).filter(ChunkLocation.chunk_id == cid).all()
+                    locations_dict[cid] = [l.client_id for l in locs]
+                
+                locations = {
+                    "chunk_ids": chunk_ids,
+                    "locations": locations_dict
+                }
+                
+                # Eradicate Database Tracking Context completely!
+                for cid in chunk_ids:
+                    db.query(ChunkLocation).filter(ChunkLocation.chunk_id == cid).delete(synchronize_session=False)
+                
+                db.query(ChunkRecord).filter(ChunkRecord.file_name == file_name).delete(synchronize_session=False)
+                db.query(FileRecord).filter(FileRecord.file_name == file_name).delete(synchronize_session=False)
+                
+                db.commit()
+                return True, "File metadata logically erased. Native chunks are now orphaned and returning locations.", locations
+            except Exception as e:
+                db.rollback()
+                return False, f"Permanent Database deletion error: {str(e)}", None
             finally:
                 db.close()
 

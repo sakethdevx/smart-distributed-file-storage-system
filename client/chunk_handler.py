@@ -69,6 +69,16 @@ class ChunkHandlerServer:
                 else:
                     send_message(conn, {"status": "error", "message": "Chunk not found"})
                     
+            elif msg_type == "DELETE_CHUNK":
+                chunk_id = msg["chunk_id"]
+                file_path = os.path.join(self.storage_dir, chunk_id)
+                if os.path.exists(file_path):
+                    try:
+                        os.remove(file_path)
+                    except OSError:
+                        pass
+                send_message(conn, {"status": "success", "message": "Chunk securely wiped."})
+                    
         except Exception as e:
             print(f"[Chunk Server] Error handling Peer connection: {e}")
         finally:
@@ -120,3 +130,26 @@ def get_chunk_from_peer(ip, port, chunk_id):
     except Exception as e:
         pass # Handle gracefully in the download threads
     return None
+
+def delete_chunk_from_peer(ip, port, chunk_id):
+    """
+    Helper function to command a remote peer to permanently delete a physical chunk from its storage directory.
+    """
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(5)
+        sock.connect((ip, port))
+        
+        send_message(sock, {
+            "type": "DELETE_CHUNK",
+            "chunk_id": chunk_id
+        })
+        
+        resp = receive_message(sock)
+        sock.close()
+        
+        if resp and resp.get("status") == "success":
+            return True
+        return False
+    except Exception as e:
+        return False

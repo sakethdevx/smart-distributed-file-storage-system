@@ -10,7 +10,7 @@ import websocket
 import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from client.chunk_handler import ChunkHandlerServer, send_chunk_to_peer, get_chunk_from_peer
+from client.chunk_handler import ChunkHandlerServer, send_chunk_to_peer, get_chunk_from_peer, delete_chunk_from_peer
 
 CHUNK_SIZE = 1024 * 1024  # 1MB chunk size
 
@@ -301,3 +301,56 @@ class DistributedClient:
         
         disk_usage = sum(os.path.getsize(f) for f in chunks if os.path.isfile(f))
         print(f"Space Used   : {disk_usage / (1024*1024):.2f} MB")
+
+    def delete(self, file_name):
+        """
+        Orchestrates deleting a file globally. It first proves ownership to the Central Hub,
+        then upon authorization, receives a ledger of all actively connected peers holding those chunks,
+        and manually issues raw TCP signals commanding them to wipe their physical disks.
+        """
+        if not self.client_id:
+            print("[Client] Must register first.")
+            return
+
+        print(f"Requesting global deletion of '{file_name}'...")
+        try:
+            ws = self._connect_to_server()
+            self._send_ws(ws, {
+                "type": "DELETE_REQUEST",
+                "file_name": file_name,
+                "client_id": self.client_id
+            })
+            resp = self._recv_ws(ws)
+            ws.close()
+            
+            if not resp or resp.get("status") != "success":
+                print("Deletion denied:", resp.get("message", "Unknown Error"))
+                return
+                
+            print(f"Metadata securely erased! {resp.get('message', '')}")
+            locations = resp.get("locations", {})
+            if not locations:
+                return
+
+            print("Initiating P2P physical disk chunk purging...")
+            
+            def wipe_chunk(chunk_id, peers):
+                for peer in peers:
+                    success = delete_chunk_from_peer(peer["ip"], peer["port"], chunk_id)
+                    if success:
+                        print(f" -> Successfully wiped chunk {chunk_id[:8]}... from peer {peer['ip']}:{peer['port']}")
+            
+            threads = []
+            for chunk_id, peers in locations.items():
+                if peers:
+                    t = threading.Thread(target=wipe_chunk, args=(chunk_id, peers))
+                    t.start()
+                    threads.append(t)
+                    
+            for t in threads:
+                t.join()
+                
+            print(f"Process complete. '{file_name}' and all valid online chunks were destroyed natively.")
+            
+        except Exception as e:
+            print(f"Deletion sequence error: {e}")

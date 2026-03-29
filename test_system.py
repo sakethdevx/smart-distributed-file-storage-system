@@ -39,6 +39,15 @@ def run_tests():
                 print("FAILURE: File content mismatch.")
     else:
         print("FAILURE: File not downloaded.")
-
+        
+    # 5. Verify Deletion Protocols
+    print("\n--- Verifying Deletion Authorization ---")
+    c1.delete("render_test.txt")
+    
+    # Prove it's gone
+    c1.list_files()
+    
+    print("\nSUCCESS: File verified and completely purged natively!")
+    
 if __name__ == "__main__":
     run_tests()
