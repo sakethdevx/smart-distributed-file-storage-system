@@ -111,15 +111,15 @@ class DistributedClient:
             except Exception:
                 pass 
 
-    def upload(self, file_path):
-        """Splits a file into 1MB chunks and uploads them directly to available peer clients."""
+    def upload(self, file_path, target_name=None):
+        """Splits a file into chunks and uploads them directly to available peer clients."""
         if not os.path.exists(file_path):
             print(f"Error: File '{file_path}' not found.")
             return
             
         file_size = os.path.getsize(file_path)
         num_chunks = math.ceil(file_size / CHUNK_SIZE) if file_size > 0 else 1
-        file_name = os.path.basename(file_path)
+        file_name = target_name if target_name else os.path.basename(file_path)
         
         print(f"Uploading '{file_name}': {file_size} bytes, {num_chunks} chunks.")
         
@@ -135,7 +135,27 @@ class DistributedClient:
             ws.close()
             
             if not resp or resp.get("status") != "success":
-                print("Upload request denied:", resp.get("message", resp))
+                err_msg = str(resp.get("message", resp))
+                if "already exists" in err_msg.lower():
+                    choice = input(f"\n[!] The file '{file_name}' already exists on the network!\nWould you like to keep a duplicate with an automatically modified name? (y/n): ").strip().lower()
+                    if choice == 'y':
+                        import re
+                        name, ext = os.path.splitext(file_name)
+                        # Increment existing parenthesis format or add (1)
+                        match = re.search(r'\s\((\d+)\)$', name)
+                        if match:
+                            num = int(match.group(1)) + 1
+                            new_name = f"{name[:match.start()]} ({num}){ext}"
+                        else:
+                            new_name = f"{name} (1){ext}"
+                            
+                        print(f"\nRenaming to '{new_name}' and retrying...")
+                        return self.upload(file_path, target_name=new_name)
+                    else:
+                        print("Upload cancelled.")
+                        return
+                        
+                print("Upload request denied:", err_msg)
                 return
                 
             assignments = resp["assignments"]
